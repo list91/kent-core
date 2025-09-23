@@ -47,9 +47,9 @@ class LiDARReader:
             self.sensor = VL53L5CX()
             self.sensor.init()
 
-            # Set 8x8 mode
+            # Set 4x4 mode
             if self.sensor.get_resolution() != config.LIDAR_RESOLUTION:
-                self.logger.info(f"Setting LiDAR to 8x8 mode ({config.LIDAR_RESOLUTION} points)")
+                self.logger.info(f"Setting LiDAR to 4x4 mode ({config.LIDAR_RESOLUTION} points)")
                 self.sensor.set_resolution(config.LIDAR_RESOLUTION)
                 self.sensor.set_ranging_frequency_hz(config.LIDAR_FREQUENCY)
 
@@ -78,12 +78,24 @@ class LiDARReader:
 
             # Simply get the current data (sensor is continuously ranging)
             data = self.sensor.get_ranging_data()
-            distances = np.array(data.distance_mm).reshape(8, 8)
+            data_array = np.array(data.distance_mm)
+
+            # Dynamically determine matrix size based on actual data
+            matrix_size = 4  # Default matrix size
+            if len(data_array) == 16:
+                distances = data_array.reshape(4, 4)
+                matrix_size = 4
+            elif len(data_array) == 64:
+                distances = data_array.reshape(8, 8)
+                matrix_size = 8
+            else:
+                self.logger.error(f"Unexpected data size: {len(data_array)} points")
+                return None
 
             # Process data: filter valid points
             processed_distances = np.copy(distances)
-            for row in range(8):
-                for col in range(8):
+            for row in range(matrix_size):
+                for col in range(matrix_size):
                     d = distances[row, col]
                     if d <= config.LIDAR_MIN_DISTANCE or d >= config.LIDAR_MAX_DISTANCE or d == 0:
                         processed_distances[row, col] = -1
@@ -108,8 +120,11 @@ class LiDARReader:
         try:
             csv_lines = []
 
+            # Determine matrix size from the data
+            matrix_size = distances.shape[0]
+
             # Add metadata headers
-            csv_lines.append('# VL53L5CX 8x8 Distance Measurement')
+            csv_lines.append(f'# VL53L5CX {matrix_size}x{matrix_size} Distance Measurement')
             csv_lines.append(f'# Timestamp: {datetime.fromtimestamp(timestamp).isoformat()}')
             csv_lines.append(f'# Min valid distance: {config.LIDAR_MIN_DISTANCE} mm')
             csv_lines.append(f'# Max valid distance: {config.LIDAR_MAX_DISTANCE} mm')
@@ -117,12 +132,12 @@ class LiDARReader:
             csv_lines.append('')
 
             # Add column headers
-            header = ['Row\\Col'] + [f'Col_{i}' for i in range(8)]
+            header = ['Row\\Col'] + [f'Col_{i}' for i in range(matrix_size)]
             csv_lines.append(','.join(header))
 
             # Add data rows
-            for row in range(8):
-                row_data = [f'Row_{row}'] + [f'{distances[row, col]:.0f}' for col in range(8)]
+            for row in range(matrix_size):
+                row_data = [f'Row_{row}'] + [f'{distances[row, col]:.0f}' for col in range(matrix_size)]
                 csv_lines.append(','.join(row_data))
 
             return '\n'.join(csv_lines)
@@ -151,11 +166,26 @@ class CameraReader:
                 self.logger.debug(f"Waiting {wait_time:.2f}s before next capture")
                 time.sleep(wait_time)
 
-            # Kill any lingering libcamera-still processes
+            # Kill any lingering libcamera-still processes (more aggressive cleanup)
             try:
-                subprocess.run(["pkill", "-f", "libcamera-still"], timeout=1)
-                time.sleep(0.1)  # Brief pause to ensure process cleanup
-            except:
+                # First try gentle kill
+                subprocess.run(["pkill", "-f", "libcamera-still"], timeout=1, stderr=subprocess.DEVNULL)
+                time.sleep(0.2)
+
+                # Check if any processes still exist and force kill them
+                result = subprocess.run(["pgrep", "-f", "libcamera-still"],
+                                      capture_output=True, timeout=1)
+                if result.returncode == 0:  # Processes still exist
+                    self.logger.warning("Found hanging libcamera processes, force killing...")
+                    subprocess.run(["pkill", "-9", "-f", "libcamera-still"],
+                                 timeout=1, stderr=subprocess.DEVNULL)
+                    time.sleep(0.3)
+
+                # Final cleanup - kill any orphaned camera processes
+                subprocess.run(["pkill", "-f", "camera"], timeout=1, stderr=subprocess.DEVNULL)
+                time.sleep(0.1)
+            except Exception as e:
+                self.logger.debug(f"Process cleanup warning: {e}")
                 pass  # Ignore errors from pkill
 
             # Use libcamera-still to capture image to stdout
@@ -182,6 +212,16 @@ class CameraReader:
                     self.logger.error(f"Camera capture failed with code {process.returncode}")
                     if stderr:
                         self.logger.debug(f"Camera stderr: {stderr.decode('utf-8', errors='ignore')[:200]}")
+
+                    # Emergency cleanup on camera failure
+                    if process.returncode in [255, -15]:
+                        self.logger.warning("Emergency cleanup due to camera failure")
+                        try:
+                            subprocess.run(["pkill", "-9", "-f", "libcamera"],
+                                         timeout=2, stderr=subprocess.DEVNULL)
+                        except:
+                            pass
+
                     return None
 
             except subprocess.TimeoutExpired:
@@ -214,6 +254,8 @@ class SensorReader:
         self.lidar_reader = LiDARReader(self.logger)
         self.camera_reader = CameraReader(self.logger)
         self.executor = ThreadPoolExecutor(max_workers=2)
+        self.last_cleanup_time = 0
+        self.cleanup_interval = 30  # Cleanup every 30 seconds
 
     def initialize(self):
         """Initialize all sensors"""
@@ -275,7 +317,7 @@ class SensorReader:
                 success = False
         else:
             # Save empty CSV with error message if LiDAR not available
-            csv_content = f"# VL53L5CX 8x8 Distance Measurement\n# Timestamp: {datetime.fromtimestamp(timestamp).isoformat()}\n# Error: LiDAR sensor not available\n"
+            csv_content = f"# VL53L5CX Distance Measurement\n# Timestamp: {datetime.fromtimestamp(timestamp).isoformat()}\n# Error: LiDAR sensor not available\n"
             csv_path = os.path.join(config.DATA_DIR, config.CURRENT_CSV_FILE)
             if not utils.save_text_atomic(csv_path, csv_content):
                 self.logger.error("Failed to save empty LiDAR data")
@@ -290,6 +332,53 @@ class SensorReader:
 
         return success
 
+    def periodic_cleanup(self):
+        """Periodic cleanup of hanging camera processes"""
+        current_time = time.time()
+        if current_time - self.last_cleanup_time >= self.cleanup_interval:
+            try:
+                # Check for hanging libcamera processes
+                result = subprocess.run(["pgrep", "-f", "libcamera-still"],
+                                      capture_output=True, timeout=2)
+                if result.returncode == 0:
+                    hanging_pids = result.stdout.decode().strip().split('\n')
+                    if hanging_pids and hanging_pids[0]:
+                        self.logger.warning(f"Found {len(hanging_pids)} hanging libcamera processes, cleaning up...")
+                        subprocess.run(["pkill", "-9", "-f", "libcamera-still"],
+                                     timeout=2, stderr=subprocess.DEVNULL)
+
+                # Also check for zombie camera processes
+                result = subprocess.run(["pgrep", "-f", "camera"],
+                                      capture_output=True, timeout=2)
+                if result.returncode == 0:
+                    camera_pids = result.stdout.decode().strip().split('\n')
+                    # Filter out our own sensor_reader process
+                    actual_camera_pids = []
+                    for pid in camera_pids:
+                        if pid.strip():
+                            try:
+                                # Check if it's not our process
+                                cmd_result = subprocess.run(["ps", "-p", pid.strip(), "-o", "comm="],
+                                                          capture_output=True, timeout=1)
+                                if cmd_result.returncode == 0:
+                                    comm = cmd_result.stdout.decode().strip()
+                                    if 'libcamera' in comm.lower():
+                                        actual_camera_pids.append(pid.strip())
+                            except:
+                                pass
+
+                    if actual_camera_pids:
+                        self.logger.warning(f"Found {len(actual_camera_pids)} camera processes, cleaning up...")
+                        for pid in actual_camera_pids:
+                            try:
+                                subprocess.run(["kill", "-9", pid], timeout=1, stderr=subprocess.DEVNULL)
+                            except:
+                                pass
+
+                self.last_cleanup_time = current_time
+            except Exception as e:
+                self.logger.debug(f"Periodic cleanup error: {e}")
+
     def run(self):
         """Main loop for continuous sensor reading"""
         self.logger.info("Starting sensor reader main loop")
@@ -299,6 +388,9 @@ class SensorReader:
             try:
                 iteration += 1
                 start_time = time.time()
+
+                # Periodic cleanup of hanging processes
+                self.periodic_cleanup()
 
                 # Read sensors in parallel
                 timestamp, lidar_data, image_data = self.read_sensors_parallel()
