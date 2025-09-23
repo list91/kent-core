@@ -21,7 +21,7 @@ ERROR_RETRY_INTERVAL = 1.0  # Retry interval after an error
 # LiDAR sensor settings
 LIDAR_MIN_DISTANCE = 30     # Minimum valid distance in mm
 LIDAR_MAX_DISTANCE = 4000   # Maximum valid distance in mm
-LIDAR_RESOLUTION = 16       # 16 (4x4) or 64 (8x8) or "auto"
+LIDAR_RESOLUTION = 64       # 16 (4x4) or 64 (8x8) or "auto"
 LIDAR_FREQUENCY = 15        # Hz
 
 # Resolution mappings
