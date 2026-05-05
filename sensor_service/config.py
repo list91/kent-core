@@ -21,8 +21,22 @@ ERROR_RETRY_INTERVAL = 1.0  # Retry interval after an error
 # LiDAR sensor settings
 LIDAR_MIN_DISTANCE = 30     # Minimum valid distance in mm
 LIDAR_MAX_DISTANCE = 4000   # Maximum valid distance in mm
-LIDAR_RESOLUTION = 64       # 8x8 resolution
+LIDAR_RESOLUTION = "auto"   # "auto", 64 (8x8), or 16 (4x4)
 LIDAR_FREQUENCY = 15        # Hz
+
+# Resolution mappings
+RESOLUTION_MAPPINGS = {
+    64: {"grid_size": 8, "name": "8x8"},
+    16: {"grid_size": 4, "name": "4x4"}
+}
+
+def get_grid_size(resolution):
+    """Get grid dimensions from resolution"""
+    return RESOLUTION_MAPPINGS.get(resolution, {"grid_size": 8, "name": "8x8"})["grid_size"]
+
+def get_resolution_name(resolution):
+    """Get human-readable resolution name"""
+    return RESOLUTION_MAPPINGS.get(resolution, {"grid_size": 8, "name": "8x8"})["name"]
 
 # Camera settings
 CAMERA_WIDTH = 1920

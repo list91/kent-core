@@ -7,19 +7,29 @@ import signal
 import sys
 
 def main():
-    print('=== VL53L5CX 8x8 Continuous Monitor ===')
+    print('=== VL53L5CX Dynamic Resolution Monitor ===')
     print('Инициализация датчика...')
 
     sensor = VL53L5CX()
     sensor.init()
 
-    # Устанавливаем режим 8x8
-    if sensor.get_resolution() != 64:
-        print('Переключение в режим 8x8...')
-        sensor.set_resolution(64)
-        sensor.set_ranging_frequency_hz(15)
+    # Получаем текущее разрешение
+    current_resolution = sensor.get_resolution()
 
-    print(f'Разрешение: {sensor.get_resolution()} (8x8)')
+    # Определяем размер сетки
+    if current_resolution == 64:
+        grid_size = 8
+        resolution_name = "8x8"
+    elif current_resolution == 16:
+        grid_size = 4
+        resolution_name = "4x4"
+    else:
+        print(f'Неподдерживаемое разрешение: {current_resolution}')
+        return
+
+    sensor.set_ranging_frequency_hz(15)
+
+    print(f'Разрешение: {current_resolution} ({resolution_name})')
     print(f'Частота: {sensor.get_ranging_frequency_hz()} Hz')
     print('Нажмите Ctrl+C для остановки\n')
 
@@ -27,9 +37,9 @@ def main():
 
     measurement = 0
     # Массив для хранения времени последнего валидного измерения
-    last_valid_time = np.zeros((8, 8))
+    last_valid_time = np.zeros((grid_size, grid_size))
     # Массив для хранения последних валидных расстояний
-    last_valid_distances = np.zeros((8, 8))
+    last_valid_distances = np.zeros((grid_size, grid_size))
     
     # Пороги для определения "хороших" измерений
     MIN_VALID_DISTANCE = 30    # мм
@@ -43,11 +53,11 @@ def main():
 
             # Получаем данные
             data = sensor.get_ranging_data()
-            distances = np.array(data.distance_mm).reshape(8, 8)
-            
+            distances = np.array(data.distance_mm).reshape(grid_size, grid_size)
+
             # Обновляем время только для "хороших" измерений
-            for row in range(8):
-                for col in range(8):
+            for row in range(grid_size):
+                for col in range(grid_size):
                     d = distances[row, col]
                     # Считаем измерение валидным если:
                     # 1. Расстояние в разумных пределах
@@ -61,18 +71,18 @@ def main():
 
             # Заголовок
             timestamp = datetime.datetime.now().strftime('%H:%M:%S')
-            print(f'=== VL53L5CX 8x8 | {timestamp} | #{measurement} ===\n')
+            print(f'=== VL53L5CX {resolution_name} | {timestamp} | #{measurement} ===\n')
 
             # Матрица текущих расстояний
             print('ТЕКУЩИЕ РАССТОЯНИЯ (мм):')
             print('     ', end='')
-            for col in range(8):
+            for col in range(grid_size):
                 print(f'{col:>5}', end='')
-            print('\n   +' + '-' * 40)
+            print('\n   +' + '-' * (grid_size * 5))
 
-            for row in range(8):
+            for row in range(grid_size):
                 print(f'{row}  | ', end='')
-                for col in range(8):
+                for col in range(grid_size):
                     d = distances[row, col]
                     if d > 0:
                         if d < MIN_VALID_DISTANCE or d > MAX_VALID_DISTANCE:
@@ -93,13 +103,13 @@ def main():
             # Матрица последних валидных расстояний
             print('\n\nПОСЛЕДНИЕ ВАЛИДНЫЕ РАССТОЯНИЯ (мм):')
             print('     ', end='')
-            for col in range(8):
+            for col in range(grid_size):
                 print(f'{col:>5}', end='')
-            print('\n   +' + '-' * 40)
-            
-            for row in range(8):
+            print('\n   +' + '-' * (grid_size * 5))
+
+            for row in range(grid_size):
                 print(f'{row}  | ', end='')
-                for col in range(8):
+                for col in range(grid_size):
                     d = last_valid_distances[row, col]
                     if d > 0:
                         age = current_time - last_valid_time[row, col]
@@ -119,13 +129,13 @@ def main():
             # Давность обновления
             print('\n\nДАВНОСТЬ ПОСЛЕДНЕГО ВАЛИДНОГО ИЗМЕРЕНИЯ (секунд):')
             print('     ', end='')
-            for col in range(8):
+            for col in range(grid_size):
                 print(f'{col:>5}', end='')
-            print('\n   +' + '-' * 40)
-            
-            for row in range(8):
+            print('\n   +' + '-' * (grid_size * 5))
+
+            for row in range(grid_size):
                 print(f'{row}  | ', end='')
-                for col in range(8):
+                for col in range(grid_size):
                     if last_valid_time[row, col] > 0:
                         age = current_time - last_valid_time[row, col]
                         
@@ -148,9 +158,10 @@ def main():
             valid = distances[valid_mask]
             
             if len(valid) > 0:
+                total_points = grid_size * grid_size
                 print(f'\nТекущие валидные ({MIN_VALID_DISTANCE}-{MAX_VALID_DISTANCE}мм):')
                 print(f'Мин: {np.min(valid):.0f} мм | Макс: {np.max(valid):.0f} мм | Среднее: {np.mean(valid):.0f} мм')
-                print(f'Валидных: {len(valid)}/64 ({len(valid)/64*100:.0f}%)')
+                print(f'Валидных: {len(valid)}/{total_points} ({len(valid)/total_points*100:.0f}%)')
                 
                 # Анализ "мертвых" зон
                 never_valid = np.sum(last_valid_time == 0)

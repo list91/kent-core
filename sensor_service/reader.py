@@ -37,6 +37,8 @@ class LiDARReader:
         self.sensor = None
         self.is_initialized = False
         self.is_ranging_started = False
+        self.current_resolution = None
+        self.grid_size = None
 
     def initialize(self):
         """Initialize the LiDAR sensor once at startup"""
@@ -47,11 +49,20 @@ class LiDARReader:
             self.sensor = VL53L5CX()
             self.sensor.init()
 
-            # Set 8x8 mode
-            if self.sensor.get_resolution() != config.LIDAR_RESOLUTION:
-                self.logger.info(f"Setting LiDAR to 8x8 mode ({config.LIDAR_RESOLUTION} points)")
-                self.sensor.set_resolution(config.LIDAR_RESOLUTION)
-                self.sensor.set_ranging_frequency_hz(config.LIDAR_FREQUENCY)
+            # Get current resolution or set it if specified
+            self.current_resolution = self.sensor.get_resolution()
+            self.grid_size = config.get_grid_size(self.current_resolution)
+
+            # Set resolution if not auto
+            if config.LIDAR_RESOLUTION != "auto":
+                target_resolution = config.LIDAR_RESOLUTION
+                if self.current_resolution != target_resolution:
+                    self.logger.info(f"Setting LiDAR resolution to {config.get_resolution_name(target_resolution)} ({target_resolution} points)")
+                    self.sensor.set_resolution(target_resolution)
+                    self.current_resolution = target_resolution
+                    self.grid_size = config.get_grid_size(self.current_resolution)
+
+            self.sensor.set_ranging_frequency_hz(config.LIDAR_FREQUENCY)
 
             # Start ranging once and keep it running
             self.logger.info("Starting continuous ranging...")
@@ -62,7 +73,8 @@ class LiDARReader:
             time.sleep(0.5)
 
             self.is_initialized = True
-            self.logger.info(f"LiDAR initialized: {self.sensor.get_resolution()} points at {self.sensor.get_ranging_frequency_hz()} Hz")
+            resolution_name = config.get_resolution_name(self.current_resolution)
+            self.logger.info(f"LiDAR initialized: {resolution_name} ({self.current_resolution} points) at {self.sensor.get_ranging_frequency_hz()} Hz")
             return True
         except Exception as e:
             self.logger.error(f"Failed to initialize LiDAR: {e}")
@@ -78,12 +90,12 @@ class LiDARReader:
 
             # Simply get the current data (sensor is continuously ranging)
             data = self.sensor.get_ranging_data()
-            distances = np.array(data.distance_mm).reshape(8, 8)
+            distances = np.array(data.distance_mm).reshape(self.grid_size, self.grid_size)
 
             # Process data: filter valid points
             processed_distances = np.copy(distances)
-            for row in range(8):
-                for col in range(8):
+            for row in range(self.grid_size):
+                for col in range(self.grid_size):
                     d = distances[row, col]
                     if d <= config.LIDAR_MIN_DISTANCE or d >= config.LIDAR_MAX_DISTANCE or d == 0:
                         processed_distances[row, col] = -1
@@ -109,20 +121,22 @@ class LiDARReader:
             csv_lines = []
 
             # Add metadata headers
-            csv_lines.append('# VL53L5CX 8x8 Distance Measurement')
+            resolution_name = config.get_resolution_name(self.current_resolution)
+            csv_lines.append(f'# VL53L5CX {resolution_name} Distance Measurement')
             csv_lines.append(f'# Timestamp: {datetime.fromtimestamp(timestamp).isoformat()}')
+            csv_lines.append(f'# Resolution: {self.current_resolution} points ({resolution_name})')
             csv_lines.append(f'# Min valid distance: {config.LIDAR_MIN_DISTANCE} mm')
             csv_lines.append(f'# Max valid distance: {config.LIDAR_MAX_DISTANCE} mm')
             csv_lines.append('# Invalid points marked as: -1')
             csv_lines.append('')
 
             # Add column headers
-            header = ['Row\\Col'] + [f'Col_{i}' for i in range(8)]
+            header = ['Row\\Col'] + [f'Col_{i}' for i in range(self.grid_size)]
             csv_lines.append(','.join(header))
 
             # Add data rows
-            for row in range(8):
-                row_data = [f'Row_{row}'] + [f'{distances[row, col]:.0f}' for col in range(8)]
+            for row in range(self.grid_size):
+                row_data = [f'Row_{row}'] + [f'{distances[row, col]:.0f}' for col in range(self.grid_size)]
                 csv_lines.append(','.join(row_data))
 
             return '\n'.join(csv_lines)
@@ -275,7 +289,7 @@ class SensorReader:
                 success = False
         else:
             # Save empty CSV with error message if LiDAR not available
-            csv_content = f"# VL53L5CX 8x8 Distance Measurement\n# Timestamp: {datetime.fromtimestamp(timestamp).isoformat()}\n# Error: LiDAR sensor not available\n"
+            csv_content = f"# VL53L5CX Distance Measurement\n# Timestamp: {datetime.fromtimestamp(timestamp).isoformat()}\n# Error: LiDAR sensor not available\n"
             csv_path = os.path.join(config.DATA_DIR, config.CURRENT_CSV_FILE)
             if not utils.save_text_atomic(csv_path, csv_content):
                 self.logger.error("Failed to save empty LiDAR data")

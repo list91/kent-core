@@ -23,19 +23,29 @@ def manage_csv_files(directory, max_files=5):
             print(f"Удален старый файл: {os.path.basename(csv_files[i])}")
 
 def main():
-    print('=== VL53L5CX 8x8 Single Measurement ===')
+    print('=== VL53L5CX Dynamic Resolution Single Measurement ===')
     print('Инициализация датчика...')
 
     sensor = VL53L5CX()
     sensor.init()
 
-    # Устанавливаем режим 8x8
-    if sensor.get_resolution() != 64:
-        print('Переключение в режим 8x8...')
-        sensor.set_resolution(64)
-        sensor.set_ranging_frequency_hz(15)
+    # Получаем текущее разрешение
+    current_resolution = sensor.get_resolution()
 
-    print(f'Разрешение: {sensor.get_resolution()} (8x8)')
+    # Определяем размер сетки
+    if current_resolution == 64:
+        grid_size = 8
+        resolution_name = "8x8"
+    elif current_resolution == 16:
+        grid_size = 4
+        resolution_name = "4x4"
+    else:
+        print(f'Неподдерживаемое разрешение: {current_resolution}')
+        return
+
+    sensor.set_ranging_frequency_hz(15)
+
+    print(f'Разрешение: {current_resolution} ({resolution_name})')
     print(f'Частота: {sensor.get_ranging_frequency_hz()} Hz')
     
     # Пороги для определения "хороших" измерений
@@ -57,12 +67,12 @@ def main():
     
     # Получаем данные
     data = sensor.get_ranging_data()
-    distances = np.array(data.distance_mm).reshape(8, 8)
-    
+    distances = np.array(data.distance_mm).reshape(grid_size, grid_size)
+
     # Обрабатываем данные: невалидные точки помечаем как -1
     processed_distances = np.copy(distances)
-    for row in range(8):
-        for col in range(8):
+    for row in range(grid_size):
+        for col in range(grid_size):
             d = distances[row, col]
             # Помечаем невалидные измерения как -1
             if d <= MIN_VALID_DISTANCE or d >= MAX_VALID_DISTANCE or d == 0:
@@ -80,37 +90,38 @@ def main():
         writer = csv.writer(csvfile)
         
         # Заголовок с метаданными
-        writer.writerow(['# VL53L5CX 8x8 Distance Measurement'])
+        writer.writerow([f'# VL53L5CX {resolution_name} Distance Measurement'])
         writer.writerow([f'# Timestamp: {datetime.datetime.now().isoformat()}'])
+        writer.writerow([f'# Resolution: {current_resolution} points ({resolution_name})'])
         writer.writerow([f'# Min valid distance: {MIN_VALID_DISTANCE} mm'])
         writer.writerow([f'# Max valid distance: {MAX_VALID_DISTANCE} mm'])
         writer.writerow(['# Invalid points marked as: -1'])
         writer.writerow([])
-        
+
         # Заголовок колонок
-        header = ['Row\\Col'] + [f'Col_{i}' for i in range(8)]
+        header = ['Row\\Col'] + [f'Col_{i}' for i in range(grid_size)]
         writer.writerow(header)
-        
+
         # Данные
-        for row in range(8):
-            row_data = [f'Row_{row}'] + [f'{processed_distances[row, col]:.0f}' for col in range(8)]
+        for row in range(grid_size):
+            row_data = [f'Row_{row}'] + [f'{processed_distances[row, col]:.0f}' for col in range(grid_size)]
             writer.writerow(row_data)
     
     print(f'\nДанные сохранены в: {filename}')
     
     # Выводим результат на экран
-    print('\nМАТРИЦА РАССТОЯНИЙ (мм):')
+    print(f'\nМАТРИЦА РАССТОЯНИЙ {resolution_name} (мм):')
     print('     ', end='')
-    for col in range(8):
+    for col in range(grid_size):
         print(f'{col:>6}', end='')
-    print('\n   +' + '-' * 48)
-    
+    print('\n   +' + '-' * (grid_size * 6))
+
     valid_count = 0
     invalid_count = 0
-    
-    for row in range(8):
+
+    for row in range(grid_size):
         print(f'{row}  | ', end='')
-        for col in range(8):
+        for col in range(grid_size):
             d = processed_distances[row, col]
             if d == -1:
                 print('\033[91m    -1\033[0m', end='')  # Красный для невалидных
@@ -121,9 +132,10 @@ def main():
         print()
     
     # Статистика
+    total_points = grid_size * grid_size
     print(f'\nСтатистика:')
-    print(f'Валидных точек: {valid_count}/64 ({valid_count/64*100:.0f}%)')
-    print(f'Невалидных точек: {invalid_count}/64 ({invalid_count/64*100:.0f}%)')
+    print(f'Валидных точек: {valid_count}/{total_points} ({valid_count/total_points*100:.0f}%)')
+    print(f'Невалидных точек: {invalid_count}/{total_points} ({invalid_count/total_points*100:.0f}%)')
     
     # Статистика по валидным точкам
     valid_points = processed_distances[processed_distances != -1]
